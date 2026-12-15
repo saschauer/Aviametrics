@@ -21,3 +21,14 @@ adsb.lol archive → Dagster assets (positions → flights) → DuckLake table l
 Data: adsb.lol (ODbL) · Borders: Statistik Austria via ginseng666 (CC BY 4.0) · Map tiles: © CARTO, © OpenStreetMap.
 
 Table layer switch: `config/default.toml` → `[storage] table_layer = "ducklake" | "parquet"` (only `src/aviametrics/storage.py` changes behaviour).
+
+## Data sources and own API keys
+The live radar uses a fallback chain of free sources that need no key (adsb.lol → adsb.fi → airplanes.live).
+Own keys are optional: app → tab **Daten** → *Datenquellen und API-Schlüssel* (e.g. an adsb.lol key for a higher quota,
+or a custom readsb-compatible endpoint of a paid plan). Keys are stored only in `<data folder>/connectors.json`
+(file mode 600, outside the repository) or as `AVIA_KEY_ADSBLOL` / `AVIA_KEY_CUSTOM` in `.env` (ignored by git).
+The API never returns a stored key. A source that answers HTTP 429 is skipped until its `Retry-After` has passed.
+
+## Checks
+    uvx ruff check .                 # syntax errors and undefined names (finding F13)
+    uv run --with pytest pytest -q   # offline checks + smoke tests (app, API, pipeline on a synthetic day)

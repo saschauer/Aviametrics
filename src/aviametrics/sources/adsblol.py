@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 import orjson
 
-from aviametrics import progress
+from aviametrics import connectors, progress
 from aviametrics.config import CFG, DATA, IMPORT_DATE, IMPORT_DIR, IMPORT_NAME
 
 UA = {"User-Agent": "aviametrics/0.1 (TGM diploma project)"}
@@ -84,29 +84,40 @@ _cache: dict = {"t": 0.0, "data": None}
 
 
 def live_snapshot() -> dict:
-    """Try each live API in order; then the last good snapshot; then recorded replays. Returns {ac, source, mode}."""
+    """Try each enabled connector in order (keys optional); then the last good snapshot; then recorded replays.
+    Returns {ac, source, mode, tried}. A source that answered HTTP 429 is skipped until its Retry-After has passed."""
     if _cache["data"] and time.time() - _cache["t"] < CFG["sources"]["live_cache_seconds"]:
         return _cache["data"]
-    lat, lon = CFG["area"]["center"]
-    for url in CFG["sources"]["live"]:
-        u = url.format(lat=lat, lon=lon, radius=CFG["area"]["live_radius_nm"])
+    tried = []
+    for c in connectors.requests_to_try():
+        if connectors.cooling_down(c["id"]):
+            tried.append({"source": c["name"], "status": "rate limit, waiting"})
+            continue
         try:
             t0 = time.perf_counter()
-            r = httpx.get(u, headers=UA, timeout=6)
+            r = httpx.get(c["url"], headers={**UA, **c["headers"]}, timeout=6)
+            if r.status_code == 429:
+                connectors.note_429(c["id"], r.headers.get("retry-after"))
+                tried.append({"source": c["name"], "status": "HTTP 429"})
+                continue
             r.raise_for_status()
             latency = round((time.perf_counter() - t0) * 1000)
             d = r.json()
-            data = {"ac": d.get("ac") or d.get("aircraft") or [], "source": u.split("/")[2], "mode": "live",
-                    "latency_ms": latency, "bytes": len(r.content), "fetched_at": time.time()}
+            tried.append({"source": c["name"], "status": "ok"})
+            data = {"ac": d.get("ac") or d.get("aircraft") or [], "source": c["name"], "mode": "live",
+                    "latency_ms": latency, "bytes": len(r.content), "fetched_at": time.time(),
+                    "keyed": bool(c["headers"]), "tried": tried}
             _cache.update(t=time.time(), data=data)
             return data
-        except Exception:
+        except Exception as e:  # noqa: BLE001 – next source in the chain; the reason is reported in `tried`
+            tried.append({"source": c["name"], "status": type(e).__name__})
             continue
     if _cache["data"]:
-        return {**_cache["data"], "mode": "cache"}
+        return {**_cache["data"], "mode": "cache", "tried": tried}
     snaps = sorted(glob.glob(str(DATA / "replay" / "*.json")))
     if snaps:
         i = int(time.time() / 10) % len(snaps)
-        d = json.load(open(snaps[i]))
-        return {"ac": d.get("ac") or [], "source": "recording", "mode": "replay"}
-    return {"ac": [], "source": "none", "mode": "offline"}
+        with open(snaps[i]) as fh:
+            d = json.load(fh)
+        return {"ac": d.get("ac") or [], "source": "recording", "mode": "replay", "tried": tried}
+    return {"ac": [], "source": "none", "mode": "offline", "tried": tried}

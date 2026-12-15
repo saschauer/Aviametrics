@@ -12,3 +12,13 @@ dependencies = [
 
 [tool.dagster]
 module_name = "aviametrics.pipeline.definitions"
+
+[tool.ruff]
+line-length = 200
+
+[tool.ruff.lint]
+select = ["E9", "F"]          # syntax errors, undefined names (F821, finding F13), unused imports
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

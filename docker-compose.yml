@@ -19,6 +19,8 @@ x-common: &common
     AVIA_PICKER_URL: http://host.docker.internal:8765
     AVIA_PICKER_TOKEN: ${AVIA_PICKER_TOKEN:-}
     AVIA_DATA_DIR_HOST: ${AVIA_DATA_DIR:-../aviametrics-data}
+    AVIA_KEY_ADSBLOL: ${AVIA_KEY_ADSBLOL:-}          # optional own API keys (alternative to the app's source settings)
+    AVIA_KEY_CUSTOM: ${AVIA_KEY_CUSTOM:-}
   restart: unless-stopped
 
 services:

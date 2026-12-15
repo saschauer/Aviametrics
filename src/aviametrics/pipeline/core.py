@@ -4,7 +4,6 @@ import subprocess
 from multiprocessing import Pool
 from pathlib import Path
 
-import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 

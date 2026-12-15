@@ -37,9 +37,10 @@ h1,h2,h3{font-family:'Cormorant Garamond',Georgia,serif !important;letter-spacin
 </style>""", unsafe_allow_html=True)
 
 
-def api(path, method="GET", timeout=90, **kw):
+def api(path, method="GET", timeout=90, headers=None, **kw):
     try:
-        r = httpx.request(method, f"{API_URL}{path}", headers={"X-Role": st.session_state.get("role", "visitor")}, timeout=timeout, **kw)
+        r = httpx.request(method, f"{API_URL}{path}", headers=headers or {"X-Role": st.session_state.get("role", "visitor")},
+                          timeout=timeout, **kw)
         r.raise_for_status()
         return r.json()
     except Exception as e:
@@ -202,9 +203,9 @@ def period_picker(tab: str):
     return a, b, inside
 
 
-def need_day():
+def need_day(tab: str):
     st.info(t(lang, "no_days"))
-    if st.button("＋ " + t(lang, "add_day"), key=f"nd{time.time_ns()}"):
+    if st.button("＋ " + t(lang, "add_day"), key=f"nd_{tab}"):
         add_data_dialog()
 
 
@@ -303,9 +304,14 @@ with tabs[0]:
         d = api("/v1/live")
         if d is None:
             st.error(t(lang, "no_api")); return
+        if d["mode"] != "live":
+            st.warning(t(lang, "offline_warn", mode=t(lang, f"mode_{d['mode']}")))
         df = pd.DataFrame(d["aircraft"])
         if df.empty:
-            st.warning("–"); return
+            st.info(t(lang, "live_empty"))
+            if d.get("tried"):
+                st.caption(" · ".join(f"{x['source']}: {x['status']}" for x in d["tried"]))
+            return
         for col in ["flight", "type", "reg", "icao"]:
             df[col] = df[col].fillna("").astype(str)
         df["alt"] = pd.to_numeric(df.alt, errors="coerce").fillna(0).astype(int)
@@ -367,11 +373,9 @@ with tabs[0]:
         if d.get("fetched_at") and (not stats or stats[-1]["t"] != d["fetched_at"]):
             stats.append({"t": d["fetched_at"], "ms": d.get("latency_ms"), "kb": round((d.get("bytes") or 0) / 1000), "n": len(d["aircraft"])})
             del stats[:-90]
-        if d["mode"] != "live":
-            st.warning(t(lang, "offline_warn", mode=t(lang, f"mode_{d['mode']}")))
         mode = t(lang, f"mode_{d['mode']}")
         ms = f" · {t(lang, 'latency')} {d['latency_ms']} ms" if d.get("latency_ms") is not None else ""
-        st.caption(f"{t(lang, 'source')}: {d['source']} · {mode}{ms} · {len(d['aircraft'])} {t(lang, 'aircraft')} · "
+        st.caption(f"{t(lang, 'source')}: {d['source']}{' (' + t(lang, 'own_key') + ')' if d.get('keyed') else ''} · {mode}{ms} · {len(d['aircraft'])} {t(lang, 'aircraft')} · "
                    f"{time.strftime('%H:%M:%S')}" + (f" · {t(lang, 'masked')}" if role == "visitor" else ""))
         if len(stats) > 1:
             with st.expander(t(lang, "fetch_stats")):
@@ -380,13 +384,15 @@ with tabs[0]:
                     x=alt.X("time:T", title=None), y=alt.Y("ms:Q", title=t(lang, "latency") + " (ms)"),
                     tooltip=["time:T", "ms:Q", "kb:Q", "n:Q"]), width="stretch")
                 st.caption(t(lang, "fetch_stats_hint"))
+                if d.get("tried"):
+                    st.caption(t(lang, "chain") + ": " + " → ".join(f"{x['source']} ({x['status']})" for x in d["tried"]))
     live()
 
 # ------------------------------------------------------------------ 2 time travel
 with tabs[1]:
     per = period_picker("1")
     if not per:
-        need_day()
+        need_day("1")
     else:
         view = st.radio(t(lang, "tt_view"), ["anim", "heat", "hex"], horizontal=True, format_func=lambda v: t(lang, f"tt_{v}"))
         if view == "anim":
@@ -436,7 +442,7 @@ with tabs[1]:
 with tabs[2]:
     per = period_picker("2")
     if not per:
-        need_day()
+        need_day("2")
     else:
         @st.cache_data(show_spinner=False)
         def stats(a, b):
@@ -495,7 +501,7 @@ with tabs[3]:
     if not qd:
         st.error(t(lang, "no_api"))
     else:
-        q = pd.DataFrame(qd["aircraft"])
+        q = pd.DataFrame(qd["aircraft"], columns=["icao", "type", "lat", "lon", "alt", "in_at"])   # columns also when empty (offline)
         q["alt"] = pd.to_numeric(q.alt, errors="coerce").fillna(0).astype(int)
         q["type"] = q.type.fillna("").astype(str)
         at_q = q[q.in_at.astype(bool)] if "in_at" in q else q.iloc[0:0]
@@ -544,19 +550,40 @@ with tabs[4]:
     st.markdown(f"[{t(lang, 'plugin_docs')} →]({PUBLIC_API}/docs)")
     plugin = Path(__file__).resolve().parents[1] / "plugins" / "co2_demo.py"
     if not day:
-        need_day()
-    elif (per := period_picker("4")) and st.button(t(lang, "plugin_run"), type="primary"):
-        sys.path.insert(0, str(plugin.parent))
-        import co2_demo  # noqa: E402
-        t0 = time.perf_counter()
-        parts = [co2_demo.run(API_URL, d, role) for d in per[2]]
-        res = (pd.concat(parts).groupby("type", as_index=False)
-               .agg(flights=("flights", "sum"), km=("km", "sum"), kg_co2_per_km=("kg_co2_per_km", "first"), t_co2=("t_co2", "sum"))
-               .sort_values("t_co2", ascending=False))
-        st.success(f"{time.perf_counter() - t0:.1f} s")
-        st.altair_chart(alt.Chart(res.head(15)).mark_bar(color=BLUE).encode(
-            x=alt.X("t_co2:Q", title="t CO₂ (Demo)"), y=alt.Y("type:N", sort="-x", title=None)), width="stretch")
-        st.dataframe(res, width="stretch", hide_index=True)
+        need_day("4")
+    elif per := period_picker("4"):
+        if st.button(t(lang, "plugin_run"), type="primary"):
+            sys.path.insert(0, str(plugin.parent))
+            import co2_demo  # noqa: E402
+            t0 = time.perf_counter()
+            try:
+                parts = [co2_demo.run(API_URL, d, role) for d in per[2]]
+                res = (pd.concat(parts).groupby("type", as_index=False)
+                       .agg(flights=("flights", "sum"), km=("km", "sum"), kg_co2_per_km=("kg_co2_per_km", "first"),
+                            t_co2=("t_co2", "sum"))
+                       .sort_values("t_co2", ascending=False))
+                st.session_state["plugin_res"] = (role, res, time.perf_counter() - t0)
+            except Exception as e:  # noqa: BLE001 – show the real reason (finding F6)
+                st.error(f"{t(lang, 'plugin_failed')}: {type(e).__name__}: {e}")
+        pr = st.session_state.get("plugin_res")
+        if pr:
+            st.success(t(lang, "plugin_done", s=f"{pr[2]:.1f}", role=t(lang, f"role_{pr[0]}")))
+            st.altair_chart(alt.Chart(pr[1].head(15)).mark_bar(color=BLUE).encode(
+                x=alt.X("t_co2:Q", title="t CO₂ (Demo)"), y=alt.Y("type:N", sort="-x", title=None)), width="stretch")
+            st.dataframe(pr[1], width="stretch", hide_index=True)
+
+        @st.cache_data(ttl=600, show_spinner=False)
+        def plugin_view(d, r):
+            return api(f"/v1/flights/{d}", params={"fmt": "json"}, headers={"X-Role": r}, timeout=120)
+
+        with st.expander(t(lang, "plugin_sees", role=t(lang, f"role_{role}"), day=per[1])):
+            fl = plugin_view(per[1], role)
+            if fl:
+                fdf = pd.DataFrame(fl)
+                cols = [c for c in ["icao", "reg", "type", "mil", "km"] if c in fdf]
+                st.dataframe(fdf.sort_values("mil", ascending=False)[cols].head(8) if "mil" in fdf else fdf[cols].head(8),
+                             hide_index=True, width="stretch")
+            st.caption(t(lang, "plugin_sees_hint"))
     with st.expander(t(lang, "plugin_code")):
         st.code(plugin.read_text(), language="python")
 
@@ -598,6 +625,38 @@ with tabs[5]:
                     st.markdown(f"**{t(lang, 'q_stationary_title')}**")
                     st.dataframe(pd.DataFrame(qd["stationary"]), hide_index=True, width="stretch")
                 st.caption(t(lang, "q_note"))
+    with st.expander(t(lang, "sources_title")):
+        cons = api("/v1/connectors")
+        if cons is None:
+            st.error(t(lang, "no_api"))
+        else:
+            st.caption(t(lang, "sources_help", path=cons["stored_in"]))
+            for c in cons["connectors"]:
+                with st.container(border=True):
+                    h = st.columns([3, 3, 2], vertical_alignment="center")
+                    h[0].markdown(f"**{c['name']}** · {c['licence']}")
+                    h[1].caption(t(lang, "key_" + c["key"]) + (" · " + t(lang, "key_set") if c["has_key"] else ""))
+                    en = h[2].toggle(t(lang, "enabled"), value=c["enabled"], key=f"con_en_{c['id']}")
+                    if en != c["enabled"]:
+                        if api(f"/v1/connectors/{c['id']}", method="PUT", json={"enabled": en}) is not None:
+                            st.rerun()
+                        st.error(st.session_state.get("api_error", "API error"))
+                    st.caption(c["note"] + (f" · [{t(lang, 'source_info')}]({c['info']})" if c["info"] else ""))
+                    if c["key"] == "none":
+                        continue
+                    with st.form(f"con_{c['id']}", clear_on_submit=True, border=False):
+                        body = {}
+                        if c["id"] == "custom":
+                            body["url"] = st.text_input("URL", value=c["url"], placeholder="https://…/v2/point/{lat}/{lon}/{radius}")
+                            body["header"] = st.text_input(t(lang, "key_header"), value=c["header"], placeholder="x-api-key")
+                        key = st.text_input(t(lang, "api_key"), type="password", placeholder=t(lang, "api_key_ph"))
+                        f1, f2 = st.columns(2)
+                        save = f1.form_submit_button(t(lang, "save"), width="stretch")
+                        clear = f2.form_submit_button(t(lang, "clear_key"), width="stretch", disabled=not c["has_key"])
+                    if save or clear:
+                        body = {"clear_key": True} if clear else {**body, "key": key or None}
+                        api(f"/v1/connectors/{c['id']}", method="PUT", json=body)
+                        st.session_state["toast"] = t(lang, "saved"); st.rerun()
     st.markdown(f"#### {t(lang, 'jobs')}")
 
     keys = ["attempt", "stage_download", "stage_extract", "stage_parse", "stage_enrich", "stage_write", "stage_flights", "no_jobs",
@@ -615,7 +674,7 @@ digraph G {
   node [shape=box, style="rounded,filled", fillcolor="#15181d", color="#6b5a33", fontcolor="#e9e4d8", fontname="Helvetica", fontsize=11];
   edge [color="#d9b36c", fontcolor="#a9a294", fontsize=9, fontname="Helvetica"];
   subgraph cluster_src { label="Sources"; color="#3a3222"; fontcolor="#d9b36c";
-    arch [label="adsb.lol archive\\n(daily, ODbL)"]; live [label="Live APIs\\nadsb.lol → adsb.fi → airplanes.live"]; geo [label="Borders\\nStatistik Austria (CC BY)"]; }
+    arch [label="adsb.lol archive\\n(daily, ODbL)"]; live [label="Live APIs (connectors)\\nadsb.lol → adsb.fi → airplanes.live\\n+ optional own API key"]; geo [label="Borders\\nStatistik Austria (CC BY)"]; }
   subgraph cluster_pipe { label="pipeline container · Dagster"; color="#3a3222"; fontcolor="#d9b36c";
     dl [label="Download / import\\nhttpx · tar"]; parse [label="Parse + clean\\norjson · PyArrow"]; enr [label="Bundesland\\nDuckDB spatial"]; seg [label="Flight segments\\nDuckDB SQL"]; }
   subgraph cluster_store { label="storage (../aviametrics-data)"; color="#3a3222"; fontcolor="#d9b36c";

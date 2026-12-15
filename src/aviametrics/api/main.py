@@ -7,8 +7,7 @@ from datetime import date
 from typing import Literal
 
 import pyarrow as pa
-import pyarrow.compute as pc
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Response
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Response
 
 import json
 from datetime import datetime, timezone
@@ -18,7 +17,7 @@ from pydantic import BaseModel
 
 from aviametrics.config import BBOX, DATA, HOST_HOME, ROOT, to_container
 from aviametrics.sources.adsblol import read_trace
-from aviametrics import progress
+from aviametrics import connectors, progress
 from aviametrics.query import repository as repo
 from aviametrics.sources.adsblol import live_snapshot
 
@@ -91,7 +90,30 @@ def live(x_role: Role = Header("visitor")):
     for i, r in enumerate(out):
         r["in_at"] = i in inside
     return {"source": snap["source"], "mode": snap["mode"], "aircraft": out, "bbox_core": BBOX,
-            "latency_ms": snap.get("latency_ms"), "bytes": snap.get("bytes"), "fetched_at": snap.get("fetched_at")}
+            "latency_ms": snap.get("latency_ms"), "bytes": snap.get("bytes"), "fetched_at": snap.get("fetched_at"),
+            "keyed": snap.get("keyed", False), "tried": snap.get("tried", [])}
+
+
+# ------------------------------------------------------------------ connectors (data sources, optional own API keys)
+class ConnectorUpdate(BaseModel):
+    enabled: bool | None = None
+    key: str | None = None          # write-only: stored locally, never returned
+    clear_key: bool = False
+    url: str | None = None          # only for the "custom" connector
+    header: str | None = None
+
+
+@app.get("/v1/connectors", summary="Live data sources: free ones work without a key; keys are optional (bring your own key)")
+def get_connectors():
+    return {"stored_in": str(connectors.location()), "connectors": connectors.public()}
+
+
+@app.put("/v1/connectors/{cid}", summary="Enable/disable a source or set its API key (stored only on this computer, never returned)")
+def put_connector(cid: str, u: ConnectorUpdate):
+    try:
+        return connectors.update(cid, u.enabled, u.key, u.url, u.header, u.clear_key)
+    except KeyError:
+        raise HTTPException(404, f"unknown connector {cid}") from None
 
 
 @app.get("/v1/days", summary="Days available in storage")
@@ -148,7 +170,8 @@ def load_day(day: date, bg: BackgroundTasks, source: str | None = None):
 
 @app.get("/v1/days/{day}/status")
 def day_status(day: str):
-    log = DATA / "logs" / f"{day}.log"
+    logs = sorted((DATA / "logs").glob(f"{day}_*.log"), key=lambda p: p.stat().st_mtime)   # newest run of this day
+    log = logs[-1] if logs else DATA / "logs" / f"{day}.log"
     tail = log.read_text().strip().splitlines()[-1][-160:] if log.exists() and log.stat().st_size else ""
     return {"day": day, "status": "ready" if day in repo.days() else _jobs.get(day, "unknown"), "log": tail}
 

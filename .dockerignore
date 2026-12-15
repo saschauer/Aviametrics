@@ -4,3 +4,7 @@ import/
 __pycache__/
 *.pyc
 .git/
+.env
+.ruff_cache/
+.pytest_cache/
+tests/
